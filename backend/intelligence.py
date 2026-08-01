@@ -33,9 +33,9 @@ def analyze_medical_text(text: str, patient_name_override: str = None) -> dict:
 
     for attempt in range(max_retries):
         try:
-            model = genai.GenerativeModel('gemini-flash-latest')
+            model = genai.GenerativeModel('gemini-1.5-flash')
 
-            prompt = f"""You are a medical AI assistant. Read the entire medical text and extract all findings into a structured JSON array of events.
+            prompt = f"""You are a medical AI assistant. Read the entire medical text and extract all findings into a structured JSON.
 
 Text to analyze:
 {text}
@@ -61,14 +61,17 @@ Output strictly this JSON schema and nothing else:
 Rules:
 - If the report covers one visit, the events array has one item.
 - If multiple visits are present, include one item per visit.
-- status must be exactly one of: "Normal", "High", "Low".
-- Return ONLY the JSON object. No markdown, no code fences, no extra text."""
+- status must be exactly one of: "Normal", "High", "Low"."""
 
-            response = model.generate_content(prompt)
+            response = model.generate_content(
+                prompt,
+                generation_config=genai.GenerationConfig(
+                    response_mime_type="application/json",
+                )
+            )
 
-            cleaned_text = response.text.replace("```json", "").replace("```", "").strip()
             try:
-                result_json = json.loads(cleaned_text)
+                result_json = json.loads(response.text)
             except Exception:
                 return {**FALLBACK_RESULT, "name": patient_name_override or "Unknown Patient"}
 
@@ -114,7 +117,7 @@ def generate_opd_summary(patient_name: str = None) -> str:
 
         context = "\n---\n".join(results['documents'])
 
-        model = genai.GenerativeModel('gemini-flash-latest')
+        model = genai.GenerativeModel('gemini-1.5-flash')
         prompt = f"""You are a highly skilled clinical assistant. Based on the following chronological medical history, generate a concise, professional OPD (Outpatient Department) Doctor Summary.
 
 Format the summary exactly with these three headings:
@@ -130,3 +133,47 @@ Keep it strictly factual, brief, and bulleted."""
         return response.text
     except Exception as e:
         return f"Error generating summary: {str(e)}"
+
+def evaluate_patient_risk(patient_name: str = None) -> dict:
+    if not API_KEY:
+        return {"risk_level": "Unknown", "message": "API Key missing", "model_version": "N/A"}
+
+    try:
+        if patient_name:
+            results = collection.get(where={"patient_name": patient_name}, limit=100)
+        else:
+            return {"risk_level": "Unknown", "message": "Patient name required for risk check.", "model_version": "gemini-1.5-flash"}
+
+        if not results or not results['documents']:
+            return {"risk_level": "Unknown", "message": "No patient history found to evaluate risk.", "model_version": "gemini-1.5-flash"}
+
+        context = "\n---\n".join(results['documents'])
+
+        model = genai.GenerativeModel('gemini-1.5-flash')
+        prompt = f"""You are a specialized oncology and general health risk assessment AI.
+Analyze the following patient history and determine the risk level based on the vitals, conditions, and summaries.
+
+Patient History Context:
+{context}
+
+Output your analysis strictly in this JSON format:
+{{
+  "risk_level": "Low" | "Moderate" | "High",
+  "message": "A concise 2-sentence explanation of the risk factors identified and recommendations."
+}}"""
+        response = model.generate_content(
+            prompt,
+            generation_config=genai.GenerationConfig(
+                response_mime_type="application/json",
+            )
+        )
+        
+        try:
+            result = json.loads(response.text)
+            result["model_version"] = "gemini-1.5-flash"
+            return result
+        except json.JSONDecodeError:
+            return {"risk_level": "Unknown", "message": "Failed to parse AI response.", "model_version": "gemini-1.5-flash"}
+
+    except Exception as e:
+        return {"risk_level": "Error", "message": str(e), "model_version": "gemini-1.5-flash"}

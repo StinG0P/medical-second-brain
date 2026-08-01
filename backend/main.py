@@ -92,26 +92,53 @@ async def get_timeline(patient_name: str = None):
 
     def parse_date(item):
         date_str = item.get("report_date", "Unknown")
-        if date_str == "Unknown" or date_str == "no time specified in the report":
+        if not date_str or date_str == "Unknown" or date_str.lower() == "no time specified in the report":
+            created_at = item.get("created_at")
+            if created_at:
+                try:
+                    return datetime.strptime(created_at.strip(), "%Y-%m-%d %H:%M:%S")
+                except ValueError:
+                    pass
             return datetime.min
-        try:
-            return datetime.strptime(date_str, "%d-%b-%Y %I:%M %p")
-        except ValueError:
+        
+        # Try some common date formats
+        formats = [
+            "%d-%b-%Y %I:%M %p", 
+            "%Y-%m-%d", 
+            "%Y-%m-%dT%H:%M:%S",
+            "%d/%m/%Y",
+            "%B %d, %Y"
+        ]
+        
+        for fmt in formats:
             try:
-                return datetime.strptime(date_str, "%Y-%m-%d")
+                return datetime.strptime(date_str.strip(), fmt)
             except ValueError:
-                return datetime.min
+                continue
+        
+        # Fallback to created_at if all formats fail
+        created_at = item.get("created_at")
+        if created_at:
+            try:
+                return datetime.strptime(created_at.strip(), "%Y-%m-%d %H:%M:%S")
+            except ValueError:
+                pass
+        return datetime.min
 
     timeline.sort(key=parse_date)
     return timeline
 
 @app.post("/risk-check")
-async def run_risk_check():
-    return {
-        "risk_level": "Low",
-        "message": "Based on current markers, no immediate oncology risk detected. Routine screening advised.",
-        "model_version": "v1.0 (Placeholder)"
-    }
+async def run_risk_check(patient_name: str = None):
+    try:
+        result = intelligence.evaluate_patient_risk(patient_name)
+        return result
+    except Exception as e:
+        return {
+            "risk_level": "Error",
+            "message": str(e),
+            "model_version": "N/A"
+        }
 
 class AskRequest(BaseModel):
     query: str
@@ -128,7 +155,7 @@ async def ask_question(request: AskRequest):
             context = "\n".join(results['documents'][0])
             
         import google.generativeai as genai
-        model = genai.GenerativeModel('gemini-flash-latest')
+        model = genai.GenerativeModel('gemini-1.5-flash')
         prompt = f"Context from medical records:\n{context}\n\nQuestion: {request.query}\nAnswer based on the context."
         response = model.generate_content(prompt)
         
